@@ -4,7 +4,7 @@ import FormControl from '@mui/material/FormControl';
 import MenuItem from '@mui/material/MenuItem';
 import Select, { type SelectChangeEvent } from '@mui/material/Select';
 import Typography from '@mui/material/Typography';
-import Hls from 'hls.js';
+import Hls, { type HlsConfig } from 'hls.js';
 import {
   queueMoviePlaybackProgressUpdate,
   queueTvPlaybackProgressUpdate,
@@ -21,6 +21,8 @@ type VideoPlayerProps = {
   seriesId?: number;
   /** Called after the file plays through to the end. */
   onEnded?: () => void;
+  /** Cap how much video hls.js keeps in memory, for TV boxes and phones. */
+  lowMemory?: boolean;
 };
 
 type TrackOption = {
@@ -39,6 +41,23 @@ type NativeAudioTrackList = {
   [index: number]: NativeAudioTrack;
   addEventListener(type: string, listener: EventListener): void;
   removeEventListener(type: string, listener: EventListener): void;
+};
+
+// hls.js keeps everything already played by default (backBufferLength: Infinity).
+// Desktop browsers cap the buffer themselves, but with a high-bitrate Blu-ray stream the
+// played part then fills that cap and is cleared only when new video no longer fits.
+// Clearing it as playback moves on keeps room for the video ahead.
+const DEFAULT_HLS_CONFIG: Partial<HlsConfig> = {
+  backBufferLength: 90,
+};
+
+// hls.js also buffers up to 60 MB ahead by default. Over a whole movie that, with the
+// played part, can run a TV box out of memory.
+const LOW_MEMORY_HLS_CONFIG: Partial<HlsConfig> = {
+  backBufferLength: 30,
+  maxBufferLength: 30,
+  maxMaxBufferLength: 60,
+  maxBufferSize: 30 * 1000 * 1000,
 };
 
 function usesSidecarSubtitles(src: string): boolean {
@@ -267,6 +286,7 @@ export function VideoPlayer({
   playbackKind = 'movie',
   seriesId,
   onEnded,
+  lowMemory = false,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastQueuedProgressRef = useRef<number | undefined>(undefined);
@@ -291,6 +311,7 @@ export function VideoPlayer({
 
     if (isHls && Hls.isSupported()) {
       hls = new Hls({
+        ...(lowMemory ? LOW_MEMORY_HLS_CONFIG : DEFAULT_HLS_CONFIG),
         xhrSetup: (xhr) => {
           xhr.withCredentials = true;
         },
@@ -409,7 +430,7 @@ export function VideoPlayer({
       video.removeAttribute('src');
       video.load();
     };
-  }, [src, mediaId, playbackUser, playbackKind, seriesId, setMovieProgress, setExtraProgress, setTvProgress]);
+  }, [src, lowMemory, mediaId, playbackUser, playbackKind, seriesId, setMovieProgress, setExtraProgress, setTvProgress]);
 
   return (
     <Box sx={{ position: 'relative', width: '100%' }}>

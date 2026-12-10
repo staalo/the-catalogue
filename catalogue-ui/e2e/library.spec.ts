@@ -385,10 +385,14 @@ test("search narrows TV series", async ({ page }) => {
   await page.getByRole("tab", { name: "TV series" }).click();
   await expect(page.getByRole("heading", { name: "All series (2)" })).toBeVisible();
 
-  const movieSearch = page.waitForRequest(
-    (request) => request.url().includes("/api/search/movies"),
-    { timeout: 1_200 },
-  );
+  // A movie search would be sent together with the TV search, which has finished once the
+  // results show, so recording requests checks this without waiting on a timer.
+  const movieSearches: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/search/movies")) {
+      movieSearches.push(request.url());
+    }
+  });
   await page.getByPlaceholder("Search your library").fill("series 2");
 
   await expect(page.getByText("FEATURED SERIES")).toBeVisible();
@@ -398,8 +402,8 @@ test("search narrows TV series", async ({ page }) => {
   await expect(page.getByRole("button", { name: /TV Series 2/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /The Expanse/ })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: /all movies/i })).toHaveCount(0);
-  await expect(movieSearch).rejects.toThrow();
   expect(queries).toEqual(["series 2"]);
+  expect(movieSearches).toEqual([]);
 });
 
 test("lists episode versions and keeps extras with their season or the series", async ({
