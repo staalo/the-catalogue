@@ -12,20 +12,30 @@ import { LoginDialog } from '@/components/catalogue/LoginDialog';
 import { ProfileDialog } from '@/components/catalogue/ProfileDialog';
 import { RegisterDialog } from '@/components/catalogue/RegisterDialog';
 import { MediaDetailsDialog } from '@/components/catalogue/MediaDetailsDialog';
+import { MediaDetailsPage } from '@/components/catalogue/MediaDetailsPage';
 import { PlayerDialog } from '@/components/catalogue/PlayerDialog';
+import { PlayerPage } from '@/components/catalogue/PlayerPage';
 import { Rail } from '@/components/catalogue/Rail';
 import { SignInPrompt } from '@/components/catalogue/SignInPrompt';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { useLogout } from '@/hooks/useAuth';
 import { useCatalogue } from '@/hooks/useCatalogue';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { useLayoutMode } from '@/hooks/useLayoutMode';
+import { useViewHistory } from '@/hooks/useViewHistory';
 import { usePlaybackProgress } from '@/hooks/usePlaybackProgress';
 import { useSeriesDetail } from '@/hooks/useSeriesDetail';
 import { waitForPlaybackProgressUpdates } from '@/api/playback';
 import { isContinueWatching } from '@/lib/continueWatching';
 import { genreRailsFor } from '@/lib/genreRails';
-import { nextEpisodePlayback } from '@/lib/seriesListing';
+import { nextEpisodePlayback, type SeriesPlayback } from '@/lib/seriesListing';
 import type { Extra, Media, MediaType, PlayerTarget } from '@/types';
+
+/** A full-screen view, as stored in a browser history entry. */
+type OpenView = { userName: string | undefined } & (
+  | { kind: 'details'; item: Media }
+  | { kind: 'player'; target: PlayerTarget }
+);
 
 export function HomePage() {
   const [tab, setTab] = useState<MediaType>('movie');
@@ -44,6 +54,8 @@ export function HomePage() {
   const authenticated = Boolean(shownUser?.email || shownUser?.userName);
   const sessionKnown = Boolean(user?.email || user?.userName);
   const signedOut = !authPending && !authenticated;
+  const layout = useLayoutMode();
+  const fullScreen = layout.fullScreen;
 
   useEffect(() => {
     setPlayer(null);
@@ -74,13 +86,42 @@ export function HomePage() {
 
   const genreRails = useMemo(() => genreRailsFor(data), [data]);
 
+  // Full-screen views stack: the player opens over the details, and Back returns to them.
+  // Dialogs replace each other instead, so the details close when playback starts.
+  const openViews = useMemo(() => {
+    const userName = user?.userName;
+    const views: OpenView[] = [];
+    if (fullScreen && selected) {
+      views.push({ kind: 'details', item: selected, userName });
+    }
+    if (fullScreen && player) {
+      views.push({ kind: 'player', target: player, userName });
+    }
+    return views;
+  }, [fullScreen, selected, player, user?.userName]);
+  const covered = openViews.length > 0;
+  useViewHistory(openViews, (views) => {
+    // An entry from before a sign-out or a change of user does not reopen.
+    const usable = views.every((view) => view.userName === user?.userName);
+    const details = views.find((view) => view.kind === 'details');
+    const playing = views.find((view) => view.kind === 'player');
+    setSelected(usable && details ? details.item : null);
+    setPlayer(usable && playing ? playing.target : null);
+  });
+
+  const closeDetailsForDialogPlayer = () => {
+    if (!fullScreen) {
+      setSelected(null);
+    }
+  };
+
   const playMedia = (item: Media) => {
     if (item.type === 'tv') {
       setSelected(item);
       return;
     }
 
-    setSelected(null);
+    closeDetailsForDialogPlayer();
     if (!item.url) {
       return;
     }
@@ -95,7 +136,7 @@ export function HomePage() {
   };
 
   const playExtra = (item: Media, extra: Extra) => {
-    setSelected(null);
+    closeDetailsForDialogPlayer();
     setPlayer({
       title: extra.title,
       subtitle: `${item.title} extra · ${extra.runtime}`,
@@ -107,106 +148,168 @@ export function HomePage() {
     });
   };
 
+  const playSeries = (playback: SeriesPlayback) => {
+    closeDetailsForDialogPlayer();
+    setPlayer({
+      title: playback.title,
+      subtitle: playback.subtitle,
+      url: playback.url,
+      subtitles: playback.subtitles,
+      mediaId: playback.nodeId,
+      seriesId: playback.seriesId,
+      playbackUser: user?.userName,
+      playbackKind: 'tv',
+    });
+  };
+
+  const playNextEpisode = () => {
+    if (
+      !player
+      || player.playbackKind !== 'tv'
+      || player.mediaId == null
+      || player.seriesId == null
+    ) {
+      return;
+    }
+
+    const detail = seriesDetail.data;
+    if (!detail || detail.id !== player.seriesId) {
+      return;
+    }
+
+    const next = nextEpisodePlayback(
+      detail.title ?? '',
+      detail.nodes,
+      detail.id,
+      player.mediaId,
+    );
+    if (!next) {
+      return;
+    }
+
+    setPlayer({
+      title: next.title,
+      subtitle: next.subtitle,
+      url: next.url,
+      subtitles: next.subtitles,
+      mediaId: next.nodeId,
+      seriesId: next.seriesId,
+      playbackUser: player.playbackUser,
+      playbackKind: 'tv',
+    });
+  };
+
+  const seriesStatus =
+    selected?.type !== 'tv'
+      ? undefined
+      : seriesDetail.isError
+        ? 'error'
+        : seriesReady
+          ? 'ready'
+          : 'loading';
+
   return (
     <Box sx={{ minHeight: '100vh', background: '#090a0c', color: 'white' }}>
-      <AppHeader
-        search={search}
-        onSearchChange={setSearch}
-        authenticated={authenticated}
-        authPending={authPending}
-        email={shownUser?.email}
-        userName={shownUser?.userName}
-        onLogin={() => setLoginOpen(true)}
-        onLogout={() => {
-          const playbackUser = user?.userName;
-          flushSync(() => {
-            setProfileOpen(false);
-            setPlayer(null);
-          });
-          void waitForPlaybackProgressUpdates(playbackUser).then(() => {
-            logout.mutate();
-          });
-        }}
-        onProfile={() => setProfileOpen(true)}
-        onCredits={() => setCreditsOpen(true)}
-      />
-      <Hero
-        featured={sessionKnown && !catalogueLoading ? featured : null}
-        tab={tab}
-        signedOut={signedOut}
-        onPlay={playMedia}
-        onMoreInfo={setSelected}
-      />
-      <Box
-        component="main"
-        sx={{ px: { xs: 2, md: 8 }, maxWidth: 1500, mx: 'auto', mt: -1 }}
-      >
-        <Tabs
-          value={tab}
-          onChange={(_, value: MediaType) => setTab(value)}
-          sx={{
-            mb: 4,
-            borderBottom: '1px solid rgba(255,255,255,.1)',
-            '& .MuiTab-root': {
-              color: 'text.secondary',
-              px: 0,
-              mr: 4,
-              fontWeight: 700,
-            },
-            '& .Mui-selected': { color: 'white' },
+      <Box inert={covered} sx={{ visibility: covered ? 'hidden' : 'visible' }}>
+        <AppHeader
+          search={search}
+          onSearchChange={setSearch}
+          authenticated={authenticated}
+          authPending={authPending}
+          email={shownUser?.email}
+          userName={shownUser?.userName}
+          onLogin={() => setLoginOpen(true)}
+          onLogout={() => {
+            const playbackUser = user?.userName;
+            flushSync(() => {
+              setProfileOpen(false);
+              setPlayer(null);
+            });
+            void waitForPlaybackProgressUpdates(playbackUser).then(() => {
+              logout.mutate();
+            });
           }}
+          onProfile={() => setProfileOpen(true)}
+          onCredits={() => setCreditsOpen(true)}
+        />
+        <Hero
+          featured={sessionKnown && !catalogueLoading ? featured : null}
+          tab={tab}
+          signedOut={signedOut}
+          onPlay={playMedia}
+          onMoreInfo={setSelected}
+        />
+        <Box
+          component="main"
+          sx={{ px: { xs: 2, md: 8 }, maxWidth: 1500, mx: 'auto', mt: -1 }}
         >
-          <Tab value="movie" label="Movies" />
-          <Tab value="tv" label="TV series" />
-        </Tabs>
-        {signedOut ? <SignInPrompt onLogin={() => setLoginOpen(true)} /> : null}
-        {sessionKnown && catalogueLoading ? <LinearProgress /> : null}
-        {sessionKnown && isError ? (
-          <Alert severity="error" sx={{ mb: 3 }}>
-            {error instanceof Error ? error.message : 'Unable to load the catalogue'}
-          </Alert>
-        ) : null}
-        {sessionKnown && playbackProgress.isError ? (
-          <Alert severity="warning" sx={{ mb: 3 }}>
-            Playback progress could not be synchronized.
-          </Alert>
-        ) : null}
-        {sessionKnown && !catalogueLoading ? (
-          <>
-            <Rail
-              title="Continue watching"
-              items={continueWatching}
-              onOpen={setSelected}
-            />
-            <Rail
-              title={
-                tab === 'movie'
-                  ? `All movies (${totalResults})`
-                  : `All series (${totalResults})`
-              }
-              items={data}
-              onOpen={setSelected}
-            />
-            {genreRails.map((rail) => (
+          <Tabs
+            value={tab}
+            onChange={(_, value: MediaType) => setTab(value)}
+            sx={{
+              mb: 4,
+              borderBottom: '1px solid rgba(255,255,255,.1)',
+              '& .MuiTab-root': {
+                color: 'text.secondary',
+                px: 0,
+                mr: 4,
+                fontWeight: 700,
+              },
+              '& .Mui-selected': { color: 'white' },
+            }}
+          >
+            <Tab value="movie" label="Movies" />
+            <Tab value="tv" label="TV series" />
+          </Tabs>
+          {signedOut ? <SignInPrompt onLogin={() => setLoginOpen(true)} /> : null}
+          {sessionKnown && catalogueLoading ? <LinearProgress /> : null}
+          {sessionKnown && isError ? (
+            <Alert severity="error" sx={{ mb: 3 }}>
+              {error instanceof Error ? error.message : 'Unable to load the catalogue'}
+            </Alert>
+          ) : null}
+          {sessionKnown && playbackProgress.isError ? (
+            <Alert severity="warning" sx={{ mb: 3 }}>
+              Playback progress could not be synchronized.
+            </Alert>
+          ) : null}
+          {sessionKnown && !catalogueLoading ? (
+            <>
               <Rail
-                key={rail.genre}
-                title={`${rail.genre} (${rail.items.length})`}
-                items={rail.items}
+                title="Continue watching"
+                items={continueWatching}
                 onOpen={setSelected}
               />
-            ))}
-            {tab === 'tv' && data.length === 0 ? (
-              <Typography color="text.secondary">
-                No TV series found in your library.
-              </Typography>
-            ) : null}
-            {tab === 'movie' && data.length === 0 ? (
-              <Typography color="text.secondary">
-                No movies found in your library.
-              </Typography>
-            ) : null}
-          </>
-        ) : null}
+              <Rail
+                title={
+                  tab === 'movie'
+                    ? `All movies (${totalResults})`
+                    : `All series (${totalResults})`
+                }
+                items={data}
+                onOpen={setSelected}
+              />
+              {genreRails.map((rail) => (
+                <Rail
+                  key={rail.genre}
+                  title={`${rail.genre} (${rail.items.length})`}
+                  items={rail.items}
+                  onOpen={setSelected}
+                />
+              ))}
+              {tab === 'tv' && data.length === 0 ? (
+                <Typography color="text.secondary">
+                  No TV series found in your library.
+                </Typography>
+              ) : null}
+              {tab === 'movie' && data.length === 0 ? (
+                <Typography color="text.secondary">
+                  No movies found in your library.
+                </Typography>
+              ) : null}
+            </>
+          ) : null}
+        </Box>
       </Box>
       <LoginDialog
         open={loginOpen}
@@ -228,78 +331,52 @@ export function HomePage() {
         open={profileOpen}
         email={shownUser?.email ?? ''}
         userName={shownUser?.userName ?? ''}
+        layoutPreference={layout.preference}
+        detectedFullScreen={!layout.desktopBrowser}
+        onLayoutPreferenceChange={layout.setPreference}
         onClose={() => setProfileOpen(false)}
       />
       <CreditsDialog open={creditsOpen} onClose={() => setCreditsOpen(false)} />
-      <MediaDetailsDialog
-        item={selected}
-        seriesStatus={
-          selected?.type !== 'tv'
-            ? undefined
-            : seriesDetail.isError
-              ? 'error'
-              : seriesReady
-                ? 'ready'
-                : 'loading'
-        }
-        seriesNodes={seriesReady?.nodes}
-        onClose={() => setSelected(null)}
-        onPlay={playMedia}
-        onPlayExtra={playExtra}
-        onPlaySeries={(playback) => {
-          setSelected(null);
-          setPlayer({
-            title: playback.title,
-            subtitle: playback.subtitle,
-            url: playback.url,
-            subtitles: playback.subtitles,
-            mediaId: playback.nodeId,
-            seriesId: playback.seriesId,
-            playbackUser: user?.userName,
-            playbackKind: 'tv',
-          });
-        }}
-      />
-      <PlayerDialog
-        target={player}
-        onClose={() => setPlayer(null)}
-        onEnded={() => {
-          if (
-            !player
-            || player.playbackKind !== 'tv'
-            || player.mediaId == null
-            || player.seriesId == null
-          ) {
-            return;
-          }
-
-          const detail = seriesDetail.data;
-          if (!detail || detail.id !== player.seriesId) {
-            return;
-          }
-
-          const next = nextEpisodePlayback(
-            detail.title ?? '',
-            detail.nodes,
-            detail.id,
-            player.mediaId,
-          );
-          if (!next) {
-            return;
-          }
-
-          setPlayer({
-            title: next.title,
-            subtitle: next.subtitle,
-            url: next.url,
-            subtitles: next.subtitles,
-            mediaId: next.nodeId,
-            seriesId: next.seriesId,
-            playbackUser: player.playbackUser,
-            playbackKind: 'tv',
-          });
-        }}
-      />
+      {fullScreen ? (
+        <>
+          {selected ? (
+            <MediaDetailsPage
+              item={selected}
+              covered={Boolean(player)}
+              seriesStatus={seriesStatus}
+              seriesNodes={seriesReady?.nodes}
+              onBack={() => setSelected(null)}
+              onPlay={playMedia}
+              onPlayExtra={playExtra}
+              onPlaySeries={playSeries}
+            />
+          ) : null}
+          {player ? (
+            <PlayerPage
+              target={player}
+              onBack={() => setPlayer(null)}
+              onEnded={playNextEpisode}
+            />
+          ) : null}
+        </>
+      ) : (
+        <>
+          <MediaDetailsDialog
+            item={selected}
+            seriesStatus={seriesStatus}
+            seriesNodes={seriesReady?.nodes}
+            onClose={() => setSelected(null)}
+            onPlay={playMedia}
+            onPlayExtra={playExtra}
+            onPlaySeries={playSeries}
+          />
+          <PlayerDialog
+            target={player}
+            onClose={() => setPlayer(null)}
+            onEnded={playNextEpisode}
+          />
+        </>
+      )}
     </Box>
   );
 }

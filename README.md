@@ -64,6 +64,33 @@ region such as `en-US`.
 
 **Other formats.** `.mkv`, `.avi`, `.mov`, and `.m4v` play the video file.
 
+## Layouts for computers, phones, and TVs
+
+The Catalogue chooses how titles and the player open based on the device:
+
+- **Desktop browsers** such as Chrome, Firefox, Edge, and Safari on a computer
+  open a title's details and the player in dialogs over the library.
+- **Phones, tablets, Android TV boxes, and smart TVs** open them as
+  full-screen pages instead. The details page shows the description, extras,
+  and episodes; the player page fills the screen with the video. The browser's
+  or remote control's **Back** button closes the player first, then the
+  details, and returns to the same place in the library. Each page also has
+  its own **Back** button, and a remote's arrow keys can reach every control.
+
+The device is recognized from the browser's user agent. TV boxes often
+identify themselves as Android phones, so anything reporting Android, iPhone,
+iPad, a mobile browser, or a TV platform gets the full-screen layout.
+
+To override the automatic choice, open your profile and change **Open
+titles and the player** to **Full screen** or **In dialogs**. The setting is
+saved in that browser only, so a TV box and a computer signed in to the same
+profile can use different layouts.
+
+In the full-screen layout the player also limits how much video it keeps in
+memory while playing HLS streams. This helps low-memory devices, such as TV
+boxes, play a whole movie without stalling. Audio track and subtitle
+selection work the same in both layouts.
+
 ## Prepare the media library
 
 The movies and TV root folders must contain JSON manifests. The service uses

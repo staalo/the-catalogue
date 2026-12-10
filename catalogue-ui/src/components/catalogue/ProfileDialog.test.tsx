@@ -18,6 +18,9 @@ test("shows the account details and closes", async () => {
       open
       email="ada@example.com"
       userName="ada"
+      layoutPreference="auto"
+      detectedFullScreen={false}
+      onLayoutPreferenceChange={vi.fn()}
       onClose={onClose}
     />,
     { wrapper: ThemeWrapper },
@@ -37,4 +40,31 @@ test("shows the account details and closes", async () => {
   await screen.getByRole("button", { name: "close" }).click();
 
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+test("shows the layout setting and changes it", async () => {
+  const onLayoutPreferenceChange = vi.fn();
+  const screen = await render(
+    <ProfileDialog
+      open
+      email="ada@example.com"
+      userName="ada"
+      layoutPreference="auto"
+      detectedFullScreen
+      onLayoutPreferenceChange={onLayoutPreferenceChange}
+      onClose={vi.fn()}
+    />,
+    { wrapper: ThemeWrapper },
+  );
+
+  const automatic = screen.getByRole("radio", {
+    name: "Automatically (full screen on this device)",
+  });
+  await expect.element(automatic).toBeChecked();
+  await expect.element(screen.getByText("Saved on this device only.")).toBeVisible();
+
+  await screen.getByRole("radio", { name: "In dialogs" }).click();
+
+  expect(onLayoutPreferenceChange).toHaveBeenCalledOnce();
+  expect(onLayoutPreferenceChange).toHaveBeenCalledWith("dialogs");
 });
